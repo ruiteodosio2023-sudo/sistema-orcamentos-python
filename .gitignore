@@ -1,5 +1,5 @@
 __pycache__/
 *.pyc
-*.xlsx
-*.txt
-*.json
+orcamentos.csv
+relatorio_filtrado.txt
+relatorio_final.txt
