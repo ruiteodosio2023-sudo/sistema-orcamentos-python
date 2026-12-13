@@ -3,3 +3,5 @@ __pycache__/
 orcamentos.csv
 relatorio_filtrado.txt
 relatorio_final.txt
+precos.json
+relatorios_gerados/
