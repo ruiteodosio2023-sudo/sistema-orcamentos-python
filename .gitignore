@@ -5,3 +5,6 @@ relatorio_filtrado.txt
 relatorio_final.txt
 precos.json
 relatorios_gerados/
+*.xlsx
+relatorio_*.txt
+config_moedas.json
