@@ -8,3 +8,4 @@ relatorios_gerados/
 *.xlsx
 relatorio_*.txt
 config_moedas.json
+*.pyo
