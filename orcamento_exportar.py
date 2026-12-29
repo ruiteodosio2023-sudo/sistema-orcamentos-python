@@ -1,70 +1,143 @@
+from __future__ import annotations
+
 import csv
-import os
+import json
+from dataclasses import dataclass
+from pathlib import Path
 
-PRECOS = {
-    "limpeza": 150.0,
-    "traducao": 45.0,
-    "planilha": 80.0
-}
+BASE_DIR = Path(__file__).resolve().parent
+ARQUIVO_PRECOS = BASE_DIR / "precos.json"
+ARQUIVO_CSV = BASE_DIR / "orcamentos.csv"
+CABECALHO_CSV = ["cliente", "servico", "quantidade", "valor_unitario", "total"]
+DELIMITADOR_CSV = ";"
 
-ARQUIVO_CSV = "orcamentos.csv"
 
-def calcular_total(servico, quantidade):
-    valor_unitario = PRECOS.get(servico, 0.0)
-    return valor_unitario, quantidade * valor_unitario
+@dataclass(frozen=True)
+class Orcamento:
+    cliente: str
+    servico: str
+    quantidade: float
+    valor_unitario: float
 
-def ja_existe(nova_linha):
-    if not os.path.exists(ARQUIVO_CSV):
+    @property
+    def total(self) -> float:
+        return self.quantidade * self.valor_unitario
+
+    def to_csv_row(self) -> list[str]:
+        return [
+            self.cliente,
+            self.servico,
+            f"{self.quantidade:.2f}",
+            f"{self.valor_unitario:.2f}",
+            f"{self.total:.2f}",
+        ]
+
+
+def carregar_precos(caminho: Path = ARQUIVO_PRECOS) -> dict[str, float]:
+    if not caminho.exists():
+        return {}
+    dados = json.loads(caminho.read_text(encoding="utf-8-sig"))
+    if not isinstance(dados, dict):
+        return {}
+
+    precos: dict[str, float] = {}
+    for servico, valor in dados.items():
+        chave = str(servico).strip().lower()
+        try:
+            preco = float(str(valor).strip().replace(",", "."))
+        except (TypeError, ValueError):
+            continue
+        if chave and preco > 0:
+            precos[chave] = preco
+    return precos
+
+
+def ja_existe(orcamento: Orcamento, caminho_csv: Path = ARQUIVO_CSV) -> bool:
+    if not caminho_csv.exists():
         return False
-    with open(ARQUIVO_CSV, mode="r", encoding="utf-8") as f:
-        leitor = csv.reader(f, delimiter=";")
+
+    alvo = [item.strip().lower() for item in orcamento.to_csv_row()]
+    with caminho_csv.open(mode="r", newline="", encoding="utf-8-sig") as f:
+        leitor = csv.reader(f, delimiter=DELIMITADOR_CSV)
         next(leitor, None)
         for linha in leitor:
-            if linha == [str(x) for x in nova_linha]:
+            normalizada = [col.strip().lower() for col in linha]
+            if normalizada == alvo:
                 return True
     return False
 
-def salvar_csv(linha_dados):
-    if ja_existe(linha_dados):
+
+def salvar_csv(orcamento: Orcamento, caminho_csv: Path = ARQUIVO_CSV) -> bool:
+    if ja_existe(orcamento, caminho_csv):
         print("Aviso: orcamento duplicado ignorado para nao repetir no CSV.")
         return False
 
-    arquivo_existe = os.path.exists(ARQUIVO_CSV)
-    with open(ARQUIVO_CSV, mode="a", newline="", encoding="utf-8") as f:
-        escritor = csv.writer(f, delimiter=";")
+    arquivo_existe = caminho_csv.exists()
+    with caminho_csv.open(mode="a", newline="", encoding="utf-8") as f:
+        escritor = csv.writer(f, delimiter=DELIMITADOR_CSV)
         if not arquivo_existe:
-            escritor.writerow(["cliente", "servico", "quantidade", "valor_unitario", "total"])
-        escritor.writerow(linha_dados)
+            escritor.writerow(CABECALHO_CSV)
+        escritor.writerow(orcamento.to_csv_row())
     return True
 
-historico = []
-soma_geral = 0.0
 
-while True:
-    cliente = input("Nome do cliente: ").strip().title()
-    servico = input("Servico (limpeza, traducao, planilha): ").strip().lower()
+def main() -> int:
+    precos = carregar_precos()
+    if not precos:
+        print("Ficheiro precos.json nao encontrado ou vazio.")
+        return 1
 
-    try:
-        quantidade = float(input("Quantidade: "))
-    except ValueError:
-        print("Quantidade invalida. Digite um numero (ex.: 2 ou 2.5).")
-        continue
+    historico: list[str] = []
+    soma_geral = 0.0
+    servicos_txt = ", ".join(sorted(precos.keys()))
 
-    valor_unitario, total = calcular_total(servico, quantidade)
-    linha = [cliente, servico, quantidade, f"{valor_unitario:.2f}", f"{total:.2f}"]
+    while True:
+        cliente = " ".join(input("Nome do cliente: ").strip().split()).title()
+        if not cliente:
+            print("Nome do cliente invalido.")
+            continue
 
-    if salvar_csv(linha):
-        soma_geral += total
-        resumo = f"{cliente} | {servico} | {quantidade} x R$ {valor_unitario:.2f} = R$ {total:.2f}"
-        historico.append(resumo)
+        servico = input(f"Servico ({servicos_txt}): ").strip().lower()
+        if servico not in precos:
+            print("Servico nao consta no precos.json.")
+            continue
 
-    if input("Deseja adicionar outro orcamento? (s/n): ").strip().lower() != "s":
-        break
+        try:
+            quantidade = float(input("Quantidade: ").strip().replace(",", "."))
+        except ValueError:
+            print("Quantidade invalida. Digite um numero (ex.: 2 ou 2.5).")
+            continue
 
-print("\n--- RESUMO FINAL ---")
-for item in historico:
-    print(item)
+        if quantidade <= 0:
+            print("Quantidade deve ser maior que zero.")
+            continue
 
-print(f"\nTotal de registros novos: {len(historico)}")
-print(f"Soma geral dos novos: R$ {soma_geral:.2f}")
-print(f"Dados guardados em: {ARQUIVO_CSV}")
+        orcamento = Orcamento(
+            cliente=cliente,
+            servico=servico,
+            quantidade=quantidade,
+            valor_unitario=precos[servico],
+        )
+
+        if salvar_csv(orcamento):
+            soma_geral += orcamento.total
+            historico.append(
+                f"{orcamento.cliente} | {orcamento.servico} | "
+                f"{orcamento.quantidade} x R$ {orcamento.valor_unitario:.2f} = R$ {orcamento.total:.2f}"
+            )
+
+        if input("Deseja adicionar outro orcamento? (s/n): ").strip().lower() != "s":
+            break
+
+    print("\n--- RESUMO FINAL ---")
+    for item in historico:
+        print(item)
+
+    print(f"\nTotal de registros novos: {len(historico)}")
+    print(f"Soma geral dos novos: R$ {soma_geral:.2f}")
+    print(f"Dados guardados em: {ARQUIVO_CSV}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
