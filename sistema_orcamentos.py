@@ -1,149 +1,243 @@
+from __future__ import annotations
+
 import csv
-import os
+import json
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
 
-PRECOS = {
-    "limpeza": 150.0,
-    "traducao": 45.0,
-    "planilha": 80.0
-}
+BASE_DIR = Path(__file__).resolve().parent
+ARQUIVO_CSV = BASE_DIR / "orcamentos.csv"
+ARQUIVO_PRECOS = BASE_DIR / "precos.json"
+ARQUIVO_TXT = BASE_DIR / "relatorio_geral_orcamentos.txt"
+CABECALHO_CSV = ["cliente", "servico", "quantidade", "valor_unitario", "total"]
+DELIMITADOR_CSV = ";"
 
-ARQUIVO_CSV = "orcamentos.csv"
-ARQUIVO_TXT = "relatorio_final.txt"
 
-def calcular_total(servico, quantidade):
-    valor_unitario = PRECOS.get(servico, 0.0)
-    return valor_unitario, quantidade * valor_unitario
+@dataclass(frozen=True)
+class RegistoOrcamento:
+    cliente: str
+    servico: str
+    quantidade: float
+    valor_unitario: float
+    total: float
 
-def ja_existe(nova_linha):
-    if not os.path.exists(ARQUIVO_CSV):
-        return False
-    with open(ARQUIVO_CSV, mode="r", encoding="utf-8") as f:
-        leitor = csv.reader(f, delimiter=";")
-        next(leitor, None)
+    def to_csv_row(self) -> list[str]:
+        return [
+            self.cliente,
+            self.servico,
+            f"{self.quantidade:.2f}",
+            f"{self.valor_unitario:.2f}",
+            f"{self.total:.2f}",
+        ]
+
+
+def _parse_float(valor: str | None) -> float:
+    if valor is None:
+        raise ValueError("Valor vazio")
+    return float(valor.strip().replace(",", "."))
+
+
+def carregar_precos(caminho: Path = ARQUIVO_PRECOS) -> dict[str, float]:
+    if not caminho.exists():
+        return {}
+    try:
+        dados = json.loads(caminho.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+    if not isinstance(dados, dict):
+        return {}
+
+    precos: dict[str, float] = {}
+    for servico, valor in dados.items():
+        chave = str(servico).strip().lower()
+        if not chave:
+            continue
+        try:
+            preco = _parse_float(str(valor))
+        except ValueError:
+            continue
+        if preco > 0:
+            precos[chave] = preco
+    return precos
+
+
+def ler_registos(caminho_csv: Path = ARQUIVO_CSV) -> list[RegistoOrcamento]:
+    if not caminho_csv.exists():
+        return []
+
+    registos: list[RegistoOrcamento] = []
+    with caminho_csv.open(mode="r", newline="", encoding="utf-8-sig") as ficheiro:
+        leitor = csv.DictReader(ficheiro, delimiter=DELIMITADOR_CSV)
         for linha in leitor:
-            if linha == [str(x) for x in nova_linha]:
-                return True
-    return False
+            cliente = (linha.get("cliente") or "").strip()
+            servico = (linha.get("servico") or "").strip().lower()
+            if not cliente or not servico:
+                continue
+            try:
+                qtd = _parse_float(linha.get("quantidade"))
+                unit = _parse_float(linha.get("valor_unitario"))
+                total = _parse_float(linha.get("total"))
+            except ValueError:
+                continue
+            registos.append(
+                RegistoOrcamento(
+                    cliente=cliente,
+                    servico=servico,
+                    quantidade=qtd,
+                    valor_unitario=unit,
+                    total=total,
+                )
+            )
+    return registos
 
-def registar_orcamento():
-    cliente = input("Nome do cliente: ").strip().title()
-    servico = input("Servico (limpeza, traducao, planilha): ").strip().lower()
 
-    if not cliente or not servico:
-        print("Cliente e servico sao obrigatorios.")
+def registar_orcamento(
+    precos: dict[str, float],
+    caminho_csv: Path = ARQUIVO_CSV,
+) -> None:
+    if not precos:
+        print("Tabela de precos indisponivel (verifique precos.json).")
+        return
+
+    cliente = " ".join(input("Nome do cliente: ").strip().split()).title()
+    if not cliente:
+        print("Nome do cliente invalido.")
+        return
+
+    servicos_txt = ", ".join(sorted(precos.keys()))
+    servico = input(f"Servico ({servicos_txt}): ").strip().lower()
+    if servico not in precos:
+        print("Servico nao consta no precos.json.")
         return
 
     try:
-        quantidade = float(input("Quantidade: "))
+        quantidade = _parse_float(input("Quantidade: "))
     except ValueError:
-        print("Quantidade invalida. Use apenas numeros.")
+        print("Quantidade invalida.")
         return
 
-    valor_unitario, total = calcular_total(servico, quantidade)
-    linha = [cliente, servico, quantidade, f"{valor_unitario:.2f}", f"{total:.2f}"]
-
-    if ja_existe(linha):
-        print("Aviso: orcamento duplicado ignorado.")
+    if quantidade <= 0:
+        print("Quantidade deve ser maior que zero.")
         return
 
-    arquivo_existe = os.path.exists(ARQUIVO_CSV)
-    with open(ARQUIVO_CSV, mode="a", newline="", encoding="utf-8") as f:
-        escritor = csv.writer(f, delimiter=";")
+    valor_unitario = precos[servico]
+    total = quantidade * valor_unitario
+    registo = RegistoOrcamento(
+        cliente=cliente,
+        servico=servico,
+        quantidade=quantidade,
+        valor_unitario=valor_unitario,
+        total=total,
+    )
+
+    arquivo_existe = caminho_csv.exists()
+    with caminho_csv.open(mode="a", newline="", encoding="utf-8") as ficheiro:
+        escritor = csv.writer(ficheiro, delimiter=DELIMITADOR_CSV)
         if not arquivo_existe:
-            escritor.writerow(["cliente", "servico", "quantidade", "valor_unitario", "total"])
-        escritor.writerow(linha)
+            escritor.writerow(CABECALHO_CSV)
+        escritor.writerow(registo.to_csv_row())
 
-    print(f"Registado: {cliente} | {servico} | Total: R$ {total:.2f}")
+    print(
+        f"Registado: {registo.cliente} | {registo.servico} | "
+        f"{registo.quantidade} x R$ {registo.valor_unitario:.2f} = R$ {registo.total:.2f}"
+    )
 
-def ler_registos(filtro_cliente="", filtro_servico=""):
-    if not os.path.exists(ARQUIVO_CSV):
-        return []
-    resultados = []
-    with open(ARQUIVO_CSV, mode="r", encoding="utf-8") as f:
-        leitor = csv.DictReader(f, delimiter=";")
-        for linha in leitor:
-            c = linha["cliente"].strip()
-            s = linha["servico"].strip().lower()
-            if filtro_cliente and filtro_cliente not in c.lower():
-                continue
-            if filtro_servico and filtro_servico != s:
-                continue
-            resultados.append(linha)
-    return resultados
 
-def consultar_csv():
-    fc = input("Filtrar por cliente (ou Enter para todos): ").strip().lower()
-    fs = input("Filtrar por servico (ou Enter para todos): ").strip().lower()
-    registos = ler_registos(fc, fs)
-
+def consultar_csv(caminho_csv: Path = ARQUIVO_CSV) -> None:
+    registos = ler_registos(caminho_csv)
     if not registos:
-        print("Nenhum registo encontrado.")
+        print("Sem registos disponiveis.")
         return
 
-    soma = 0.0
-    print("\n--- REGISTOS ENCONTRADOS ---")
-    for r in registos:
-        val = float(r["total"])
-        soma += val
-        print(f"{r['cliente']} | {r['servico']} | Qtd: {r['quantidade']} | R$ {val:.2f}")
-    print(f"Total: {len(registos)} registo(s) | Soma: R$ {soma:.2f}")
+    termo = input("Filtrar por cliente (ou Enter para todos): ").strip().lower()
+    filtrados = (
+        [r for r in registos if termo in r.cliente.lower()] if termo else registos
+    )
 
-def resumo_por_servico():
-    registos = ler_registos()
-    if not registos:
-        print("Sem dados no CSV.")
+    if not filtrados:
+        print(f"Nenhum registo encontrado para '{termo}'.")
         return
 
-    totais = {}
-    contagem = {}
+    print("\n--- ORCAMENTOS ---")
+    for r in filtrados:
+        print(
+            f"{r.cliente} | {r.servico} | Qtd: {r.quantidade} | "
+            f"Unit.: R$ {r.valor_unitario:.2f} | Total: R$ {r.total:.2f}"
+        )
+
+
+def resumo_por_servico(caminho_csv: Path = ARQUIVO_CSV) -> None:
+    registos = ler_registos(caminho_csv)
+    if not registos:
+        print("Sem registos para resumir.")
+        return
+
+    totais: defaultdict[str, float] = defaultdict(float)
+    contagem: defaultdict[str, int] = defaultdict(int)
+
     for r in registos:
-        s = r["servico"].strip().lower()
-        val = float(r["total"])
-        totais[s] = totais.get(s, 0.0) + val
-        contagem[s] = contagem.get(s, 0) + 1
+        totais[r.servico] += r.total
+        contagem[r.servico] += 1
 
     print("\n--- RESUMO POR SERVICO ---")
-    for s, total in totais.items():
-        print(f"{s}: {contagem[s]} registo(s) | R$ {total:.2f}")
+    for servico, total in sorted(totais.items(), key=lambda item: item[1], reverse=True):
+        print(f"{servico}: {contagem[servico]} registo(s) | R$ {total:.2f}")
 
-def exportar_txt():
-    registos = ler_registos()
+
+def exportar_txt(
+    caminho_csv: Path = ARQUIVO_CSV,
+    caminho_txt: Path = ARQUIVO_TXT,
+) -> None:
+    registos = ler_registos(caminho_csv)
     if not registos:
         print("Sem dados para exportar.")
         return
 
-    soma = 0.0
-    with open(ARQUIVO_TXT, mode="w", encoding="utf-8") as out:
-        out.write("=== RELATORIO GERAL DE ORCAMENTOS ===\n")
-        for r in registos:
-            val = float(r["total"])
-            soma += val
-            out.write(f"{r['cliente']} | {r['servico']} | Qtd: {r['quantidade']} | R$ {val:.2f}\n")
-        out.write(f"\nTotal de registos: {len(registos)}\n")
-        out.write(f"Faturacao total: R$ {soma:.2f}\n")
+    soma = sum(r.total for r in registos)
+    linhas = ["=== RELATORIO GERAL DE ORCAMENTOS ==="]
+    for r in registos:
+        linhas.append(
+            f"{r.cliente} | {r.servico} | Qtd: {r.quantidade} | R$ {r.total:.2f}"
+        )
+    linhas.append(f"\nTotal de registos: {len(registos)}")
+    linhas.append(f"Faturacao total: R$ {soma:.2f}")
 
-    print(f"Relatorio exportado para {ARQUIVO_TXT} (R$ {soma:.2f}).")
+    caminho_txt.write_text("\n".join(linhas) + "\n", encoding="utf-8")
+    print(f"Relatorio exportado para {caminho_txt} (R$ {soma:.2f}).")
 
-while True:
-    print("\n=== SISTEMA DE ORCAMENTOS ===")
-    print("1 - Registar novo orcamento")
-    print("2 - Consultar / filtrar orcamentos")
-    print("3 - Resumo por servico")
-    print("4 - Exportar relatorio para TXT")
-    print("5 - Sair")
 
-    opcao = input("Escolha uma opcao: ").strip()
+def main() -> int:
+    precos = carregar_precos()
 
-    if opcao == "1":
-        registar_orcamento()
-    elif opcao == "2":
-        consultar_csv()
-    elif opcao == "3":
-        resumo_por_servico()
-    elif opcao == "4":
-        exportar_txt()
-    elif opcao == "5":
-        print("A encerrar...")
-        break
-    else:
-        print("Opcao invalida. Digite um numero de 1 a 5.")
+    while True:
+        print("\n=== SISTEMA DE ORCAMENTOS ===")
+        print("1 - Registar novo orcamento")
+        print("2 - Consultar / filtrar orcamentos")
+        print("3 - Resumo por servico")
+        print("4 - Exportar relatorio para TXT")
+        print("5 - Sair")
+
+        opcao = input("Escolha uma opcao: ").strip()
+        if opcao == "1":
+            registar_orcamento(precos)
+        elif opcao == "2":
+            consultar_csv()
+        elif opcao == "3":
+            resumo_por_servico()
+        elif opcao == "4":
+            exportar_txt()
+        elif opcao == "5":
+            print("A encerrar...")
+            return 0
+        else:
+            print("Opcao invalida. Digite um numero de 1 a 5.")
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        print("\nOperacao interrompida pelo utilizador.")
+        raise SystemExit(130)
