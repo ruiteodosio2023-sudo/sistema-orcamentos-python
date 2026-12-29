@@ -1,68 +1,103 @@
+from __future__ import annotations
+
 import csv
-import os
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
 
-ARQUIVO_CSV = "orcamentos.csv"
-ARQUIVO_SAIDA = "relatorio_servicos.txt"
+BASE_DIR = Path(__file__).resolve().parent
+ARQUIVO_CSV = BASE_DIR / "orcamentos.csv"
+ARQUIVO_SAIDA = BASE_DIR / "relatorio_servicos.txt"
+DELIMITADOR_CSV = ";"
 
-if not os.path.exists(ARQUIVO_CSV):
-    print("Ficheiro orcamentos.csv nao encontrado. Crie pelo menos um orcamento primeiro.")
-else:
-    resumo = {}
-    total_geral = 0.0
 
-    with open(ARQUIVO_CSV, mode="r", encoding="utf-8") as f:
-        leitor = csv.DictReader(f, delimiter=";")
+@dataclass
+class ResumoServico:
+    registos: int = 0
+    quantidade: float = 0.0
+    total: float = 0.0
+
+    def adicionar(self, qtd: float, valor_total: float) -> None:
+        self.registos += 1
+        self.quantidade += qtd
+        self.total += valor_total
+
+
+def _parse_float(valor: str | None) -> float:
+    if valor is None:
+        raise ValueError("Campo vazio")
+    texto = valor.strip().replace(",", ".")
+    return float(texto)
+
+
+def agregar_por_servico(caminho_csv: Path = ARQUIVO_CSV) -> dict[str, ResumoServico]:
+    resumo: defaultdict[str, ResumoServico] = defaultdict(ResumoServico)
+
+    with caminho_csv.open(mode="r", newline="", encoding="utf-8-sig") as ficheiro:
+        leitor = csv.DictReader(ficheiro, delimiter=DELIMITADOR_CSV)
         for linha in leitor:
-            servico = linha.get("servico", "").strip().lower()
+            servico = (linha.get("servico") or "").strip().lower()
             if not servico:
                 continue
-
             try:
-                qtd = float(linha.get("quantidade", 0))
-                valor_total = float(linha.get("total", 0))
+                qtd = _parse_float(linha.get("quantidade"))
+                valor_total = _parse_float(linha.get("total"))
             except ValueError:
                 continue
 
-            if servico not in resumo:
-                resumo[servico] = {
-                    "registos": 0,
-                    "quantidade": 0.0,
-                    "total": 0.0,
-                }
+            resumo[servico].adicionar(qtd, valor_total)
 
-            resumo[servico]["registos"] += 1
-            resumo[servico]["quantidade"] += qtd
-            resumo[servico]["total"] += valor_total
-            total_geral += valor_total
+    return dict(resumo)
 
+
+def formatar_relatorio(resumo: dict[str, ResumoServico]) -> list[str]:
+    linhas = [
+        "RESUMO POR TIPO DE SERVICO",
+        "=" * 40,
+    ]
+    total_geral = 0.0
+
+    ordenado = sorted(resumo.items(), key=lambda item: item[1].total, reverse=True)
+    for servico, dados in ordenado:
+        total_geral += dados.total
+        linhas.append(
+            f"Servico: {servico} | "
+            f"Registos: {dados.registos} | "
+            f"Qtd total: {dados.quantidade} | "
+            f"Total: R$ {dados.total:.2f}"
+        )
+
+    rodape = "=" * 40
+    linhas.append(rodape)
+    linhas.append(f"TOTAL GERAL DE TODOS OS SERVICOS: R$ {total_geral:.2f}")
+    return linhas
+
+
+def guardar_relatorio(linhas: list[str], caminho_saida: Path = ARQUIVO_SAIDA) -> None:
+    caminho_saida.write_text("\n".join(linhas) + "\n", encoding="utf-8")
+
+
+def main() -> int:
+    if not ARQUIVO_CSV.exists():
+        print("Ficheiro orcamentos.csv nao encontrado. Crie pelo menos um orcamento primeiro.")
+        return 1
+
+    resumo = agregar_por_servico(ARQUIVO_CSV)
     if not resumo:
         print("Nenhum dado valido encontrado em orcamentos.csv.")
-    else:
-        linhas_relatorio = [
-            "RESUMO POR TIPO DE SERVICO",
-            "=" * 40,
-        ]
+        return 1
 
-        print("\n--- RESUMO POR TIPO DE SERVICO ---")
-        for servico, dados in sorted(resumo.items(), key=lambda item: item[1]["total"], reverse=True):
-            texto = (
-                f"Servico: {servico} | "
-                f"Registos: {dados['registos']} | "
-                f"Qtd total: {dados['quantidade']} | "
-                f"Total: R$ {dados['total']:.2f}"
-            )
-            print(texto)
-            linhas_relatorio.append(texto)
+    linhas = formatar_relatorio(resumo)
+    print("\n--- RESUMO POR TIPO DE SERVICO ---")
+    for linha in linhas[2:-2]:
+        print(linha)
+    print(linhas[-2])
+    print(linhas[-1])
 
-        rodape = "=" * 40
-        linha_total = f"TOTAL GERAL DE TODOS OS SERVICOS: R$ {total_geral:.2f}"
-        print(rodape)
-        print(linha_total)
+    guardar_relatorio(linhas, ARQUIVO_SAIDA)
+    print(f"\nRelatorio guardado em: {ARQUIVO_SAIDA}")
+    return 0
 
-        linhas_relatorio.append(rodape)
-        linhas_relatorio.append(linha_total)
 
-        with open(ARQUIVO_SAIDA, mode="w", encoding="utf-8") as saida:
-            saida.write("\n".join(linhas_relatorio) + "\n")
-
-        print(f"\nRelatorio guardado em: {ARQUIVO_SAIDA}")
+if __name__ == "__main__":
+    raise SystemExit(main())
